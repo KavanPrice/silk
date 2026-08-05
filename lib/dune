@@ -1,4 +1,4 @@
 (library
  (name silk)
  (public_name silk)
- (libraries angstrom))
+ (libraries angstrom eio))

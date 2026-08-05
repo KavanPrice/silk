@@ -19,7 +19,7 @@
  (name silk)
  (synopsis "A short synopsis")
  (description "A longer description")
- (depends ocaml angstrom)
+ (depends ocaml angstrom eio eio_main)
  (tags
   ("add topics" "to describe" your project)))
 
