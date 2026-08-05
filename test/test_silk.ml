@@ -27,4 +27,9 @@ let () =
         assert (cp.will = None);
         assert (cp.username = None)
       | _ -> assert false)
+   | Error e -> failwith e);
+
+  (* round-trip: encode then parse gives back the same packet *)
+  (match parse "\x30\x0d\x00\x07foo/bartest" with
+   | Ok p -> assert (parse (Silk.Encoder.packet p) = Ok p)
    | Error e -> failwith e)

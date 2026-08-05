@@ -29,3 +29,14 @@ let parse_fixed_header_flags packet_type flags =
           (Invalid_flags (Printf.sprintf "expected flags 0b0000, got %d" flags))
   | Packet_type.RESERVED ->
       Error (Invalid_flags "RESERVED is not a valid packet type")
+
+let int_of_fixed_header_flags packet_type = function
+  | Publish { dup; qos; retain } ->
+    let dup_bit = if dup then 0b1000 else 0 in
+    let qos_bits = (match qos with QoS0 -> 0 | QoS1 -> 1 | QoS2 -> 2) lsl 1 in
+    let retain_bit = if retain then 0b0001 else 0 in
+    dup_bit lor qos_bits lor retain_bit
+  | Reserved -> (
+    match packet_type with
+    | Packet_type.PUBREL | Packet_type.SUBSCRIBE | Packet_type.UNSUBSCRIBE -> 0b0010
+    | _ -> 0b0000)
