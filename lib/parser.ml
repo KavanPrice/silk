@@ -96,6 +96,10 @@ let payload (fh : Packet.fixed_header) (vh : Packet.variable_header) =
   | Packet_type.UNSUBSCRIBE -> many mqtt_string >>| fun topics -> Payload.Unsubscribe_payload topics
   | _ -> return Payload.No_payload
 
+let body fh =
+  variable_header fh >>= fun vh ->
+  payload fh vh >>| fun p -> (vh, p)
+
 let packet =
   fixed_header >>= fun fh ->
   variable_header fh >>= fun vh ->
