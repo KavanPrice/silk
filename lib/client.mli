@@ -19,8 +19,8 @@ val publish : ?qos:Flags.qos -> t -> topic:string -> string -> unit
 (** [publish ~qos t ~topic payload] publishes [payload] to [topic].
 
     At [QoS0] (default) the message is fire-and-forget. At [QoS1] the call
-    blocks until the broker acknowledges with PUBACK. [QoS2] is not yet
-    implemented and raises [Failure]. *)
+    blocks until the broker acknowledges with PUBACK. At [QoS2] the call
+    blocks through the full PUBREC/PUBREL/PUBCOMP handshake. *)
 
 val subscribe : ?qos:Flags.qos -> t -> string list -> Payload.suback_return_code list
 (** [subscribe ~qos t topics] sends a SUBSCRIBE for each topic in [topics] at
@@ -29,9 +29,9 @@ val subscribe : ?qos:Flags.qos -> t -> string list -> Payload.suback_return_code
 
 val next_message : t -> string * string option
 (** [next_message t] blocks until a PUBLISH packet arrives and returns
-    [(topic, payload)]. QoS 1 messages are acknowledged automatically before
-    being returned. Non-PUBLISH packets are handled by the background reader
-    fiber and do not appear here. *)
+    [(topic, payload)]. QoS 1 messages are acknowledged automatically; QoS 2
+    messages complete the full handshake before being returned. Non-PUBLISH
+    packets are handled by the background reader fiber and do not appear here. *)
 
 val disconnect : t -> unit
 (** [disconnect t] sends a DISCONNECT packet, signalling a clean shutdown to

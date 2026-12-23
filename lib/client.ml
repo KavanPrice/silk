@@ -5,7 +5,11 @@ type t = {
   suback_queue : Payload.suback_return_code list Eio.Stream.t;
   pong : unit Eio.Stream.t;
   mutex : Eio.Mutex.t;
+  sw : Eio.Switch.t;
   puback_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
+  pubrec_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
+  pubcomp_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
+  pubrel_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
 }
 
 let fresh_id t =
@@ -21,6 +25,11 @@ let make_pkt packet_type flags variable_header payload =
 let write t pkt =
   Eio.Mutex.use_rw t.mutex (fun () -> Connection.write_packet t.conn pkt) ~protect:false
 
+let resolve_waiter tbl id =
+  match Hashtbl.find_opt tbl id with
+  | Some resolve -> Hashtbl.remove tbl id; Eio.Promise.resolve resolve ()
+  | None -> ()
+
 let reader_loop t =
   let rec loop () =
     match Connection.read_packet t.conn with
@@ -31,18 +40,36 @@ let reader_loop t =
       write t (make_pkt Packet_type.PUBACK Flags.Reserved
         (Packet.Packet_id id) Payload.No_payload);
       Eio.Stream.add t.publish_queue (topic, msg); loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBLISH;
+                                    flags = Flags.Publish { qos = Flags.QoS2; _ }; _ };
+           variable_header = Packet.Publish_header { topic; packet_id = Some id };
+           payload = Payload.Publish_payload msg } ->
+      let promise, resolve = Eio.Promise.create () in
+      Hashtbl.add t.pubrel_waiters id resolve;
+      write t (make_pkt Packet_type.PUBREC Flags.Reserved
+        (Packet.Packet_id id) Payload.No_payload);
+      Eio.Fiber.fork ~sw:t.sw (fun () ->
+        Eio.Promise.await promise;
+        write t (make_pkt Packet_type.PUBCOMP Flags.Reserved
+          (Packet.Packet_id id) Payload.No_payload);
+        Eio.Stream.add t.publish_queue (topic, msg));
+      loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBLISH; _ };
            variable_header = Packet.Publish_header { topic; _ };
            payload = Payload.Publish_payload msg } ->
       Eio.Stream.add t.publish_queue (topic, msg); loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBACK; _ };
            variable_header = Packet.Packet_id id; _ } ->
-      (match Hashtbl.find_opt t.puback_waiters id with
-       | Some resolve ->
-         Hashtbl.remove t.puback_waiters id;
-         Eio.Promise.resolve resolve ()
-       | None -> ());
-      loop ()
+      resolve_waiter t.puback_waiters id; loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBREC; _ };
+           variable_header = Packet.Packet_id id; _ } ->
+      resolve_waiter t.pubrec_waiters id; loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBCOMP; _ };
+           variable_header = Packet.Packet_id id; _ } ->
+      resolve_waiter t.pubcomp_waiters id; loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBREL; _ };
+           variable_header = Packet.Packet_id id; _ } ->
+      resolve_waiter t.pubrel_waiters id; loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.SUBACK; _ };
            payload = Payload.Suback_payload codes; _ } ->
       Eio.Stream.add t.suback_queue codes; loop ()
@@ -81,37 +108,46 @@ let connect ~sw ~clock net host port client_id =
    | Ok _ -> failwith "expected CONNACK"
    | Error e -> failwith e);
   let t = {
-    conn;
-    next_id = 1;
+    conn; next_id = 1; sw;
     publish_queue = Eio.Stream.create 128;
     suback_queue = Eio.Stream.create 4;
     pong = Eio.Stream.create 1;
     mutex = Eio.Mutex.create ();
     puback_waiters = Hashtbl.create 16;
+    pubrec_waiters = Hashtbl.create 16;
+    pubcomp_waiters = Hashtbl.create 16;
+    pubrel_waiters = Hashtbl.create 16;
   } in
   Eio.Fiber.fork ~sw (fun () -> reader_loop t);
   Eio.Fiber.fork ~sw (fun () -> keepalive_loop t clock);
   t
 
 let publish ?(qos = Flags.QoS0) t ~topic payload =
+  let pkt qos dup id =
+    make_pkt Packet_type.PUBLISH
+      (Flags.Publish { dup; qos; retain = false })
+      (Packet.Publish_header { topic; packet_id = id })
+      (Payload.Publish_payload (Some payload))
+  in
   match qos with
-  | Flags.QoS0 ->
-    write t
-      (make_pkt Packet_type.PUBLISH
-         (Flags.Publish { dup = false; qos = Flags.QoS0; retain = false })
-         (Packet.Publish_header { topic; packet_id = None })
-         (Payload.Publish_payload (Some payload)))
+  | Flags.QoS0 -> write t (pkt Flags.QoS0 false None)
   | Flags.QoS1 ->
     let id = fresh_id t in
     let promise, resolve = Eio.Promise.create () in
     Hashtbl.add t.puback_waiters id resolve;
-    write t
-      (make_pkt Packet_type.PUBLISH
-         (Flags.Publish { dup = false; qos = Flags.QoS1; retain = false })
-         (Packet.Publish_header { topic; packet_id = Some id })
-         (Payload.Publish_payload (Some payload)));
+    write t (pkt Flags.QoS1 false (Some id));
     Eio.Promise.await promise
-  | Flags.QoS2 -> failwith "QoS 2 not implemented"
+  | Flags.QoS2 ->
+    let id = fresh_id t in
+    let pubrec, res_pubrec = Eio.Promise.create () in
+    Hashtbl.add t.pubrec_waiters id res_pubrec;
+    write t (pkt Flags.QoS2 false (Some id));
+    Eio.Promise.await pubrec;
+    let pubcomp, res_pubcomp = Eio.Promise.create () in
+    Hashtbl.add t.pubcomp_waiters id res_pubcomp;
+    write t (make_pkt Packet_type.PUBREL Flags.Reserved
+      (Packet.Packet_id id) Payload.No_payload);
+    Eio.Promise.await pubcomp
 
 let subscribe ?(qos = Flags.QoS0) t topics =
   let id = fresh_id t in
