@@ -10,9 +10,9 @@ type inflight = { topic : string; payload : string; retain : bool }
 type t = {
   sw : Eio.Switch.t;
   sleep : float -> unit;
-  conn_fn : sw:Eio.Switch.t -> Connection.t;
+  conn_fn : sw:Eio.Switch.t -> Transport.t;
   connect_pkt : unit -> Packet.packet;
-  mutable conn : Connection.t;
+  mutable conn : Transport.t;
   mutable next_id : int;
   publish_queue : message Eio.Stream.t;
   suback_queue : Payload.suback_return_code list Eio.Stream.t;
@@ -193,7 +193,7 @@ let make_connect_flags ~clean_session ~will ~username ~password =
   lor (match username with Some _ -> 0x80 | None -> 0)
 
 let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls = false) ?(max_inflight = 10) net host port client_id =
-  let conn_fn ~sw = Connection.connect ~sw ~tls net host port in
+  let conn_fn ~sw = Transport.connect ~sw ~tls net host port in
   let connect_pkt () =
     make_pkt Packet_type.CONNECT Flags.Reserved
       (Packet.Connect_header {
