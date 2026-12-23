@@ -89,7 +89,7 @@ let reader_loop t =
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PINGRESP; _ }; _ } ->
       Eio.Stream.add t.pong (); loop ()
     | Ok _ -> loop ()
-    | Error _ -> ()
+    | Error e -> failwith e
   in
   loop ()
 

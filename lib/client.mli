@@ -61,7 +61,11 @@ val next_message : t -> message
     message with its metadata. QoS 1 messages are acknowledged automatically;
     QoS 2 messages complete the full handshake before being returned.
     Non-PUBLISH packets are handled by the background reader fiber and do not
-    appear here. *)
+    appear here.
+
+    If the connection drops the background reader fiber raises [Failure], which
+    cancels the enclosing switch and propagates to all callers blocked on this
+    client. *)
 
 val disconnect : t -> unit
 (** [disconnect t] sends a DISCONNECT packet, signalling a clean shutdown to
