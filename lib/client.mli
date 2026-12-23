@@ -1,3 +1,13 @@
+type message = {
+  topic : string;
+  payload : string option;
+  qos : Flags.qos;
+  retain : bool;
+}
+(** A received PUBLISH message with its metadata. [retain] is [true] when the
+    broker is delivering the last retained message for a topic on subscribe,
+    rather than a live event. *)
+
 type t
 (** An active MQTT 3.1.1 client connection. *)
 
@@ -15,23 +25,28 @@ val connect :
 
     Raises [Failure] if the broker does not respond with CONNACK. *)
 
-val publish : ?qos:Flags.qos -> t -> topic:string -> string -> unit
-(** [publish ~qos t ~topic payload] publishes [payload] to [topic].
+val publish : ?qos:Flags.qos -> ?retain:bool -> t -> topic:string -> string -> unit
+(** [publish ~qos ~retain t ~topic payload] publishes [payload] to [topic].
 
     At [QoS0] (default) the message is fire-and-forget. At [QoS1] the call
     blocks until the broker acknowledges with PUBACK. At [QoS2] the call
-    blocks through the full PUBREC/PUBREL/PUBCOMP handshake. *)
+    blocks through the full PUBREC/PUBREL/PUBCOMP handshake.
+
+    When [retain] is [true] (default [false]) the broker stores the message as
+    the last known value for [topic] and delivers it to future subscribers
+    immediately on subscribe. *)
 
 val subscribe : ?qos:Flags.qos -> t -> string list -> Payload.suback_return_code list
 (** [subscribe ~qos t topics] sends a SUBSCRIBE for each topic in [topics] at
     [qos] (default [QoS0]) and blocks until the broker responds with SUBACK.
     Returns the granted return codes in the same order as [topics]. *)
 
-val next_message : t -> string * string option
-(** [next_message t] blocks until a PUBLISH packet arrives and returns
-    [(topic, payload)]. QoS 1 messages are acknowledged automatically; QoS 2
-    messages complete the full handshake before being returned. Non-PUBLISH
-    packets are handled by the background reader fiber and do not appear here. *)
+val next_message : t -> message
+(** [next_message t] blocks until a PUBLISH packet arrives and returns the
+    message with its metadata. QoS 1 messages are acknowledged automatically;
+    QoS 2 messages complete the full handshake before being returned.
+    Non-PUBLISH packets are handled by the background reader fiber and do not
+    appear here. *)
 
 val disconnect : t -> unit
 (** [disconnect t] sends a DISCONNECT packet, signalling a clean shutdown to
