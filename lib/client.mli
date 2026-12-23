@@ -9,7 +9,9 @@ type message = {
     rather than a live event. *)
 
 type t
-(** An active MQTT 3.1.1 client connection. *)
+(** An active MQTT 3.1.1 client. The client reconnects automatically on
+    disconnect: writes block while reconnecting, QoS 1 in-flight messages are
+    retried with [DUP=true], and confirmed subscriptions are re-issued. *)
 
 val connect :
   sw:Eio.Switch.t ->
@@ -32,19 +34,21 @@ val connect :
     - [tls] (default [false]) — when [true] the connection is wrapped with TLS
       using the system root CAs for certificate verification.
 
-    Two background fibers are started under [sw]: one that owns the read side
-    of the connection and routes packets to their respective queues, and one
-    that sends PINGREQ every 60 seconds and raises [Failure] if no PINGRESP
-    arrives within 30 seconds.
+    A background fiber under [sw] manages the connection lifecycle: it runs the
+    reader and keepalive loops, and on any disconnect it reconnects with
+    exponential backoff (1 s → 2 s → … → 60 s, indefinitely).
 
-    Raises [Failure] if the broker does not respond with CONNACK. *)
+    Raises [Failure] if the initial connection or CONNACK fails. *)
 
 val publish : ?qos:Flags.qos -> ?retain:bool -> t -> topic:string -> string -> unit
 (** [publish ~qos ~retain t ~topic payload] publishes [payload] to [topic].
 
-    At [QoS0] (default) the message is fire-and-forget. At [QoS1] the call
-    blocks until the broker acknowledges with PUBACK. At [QoS2] the call
-    blocks through the full PUBREC/PUBREL/PUBCOMP handshake.
+    At [QoS0] (default) the message is fire-and-forget and may be silently
+    lost on disconnect. At [QoS1] the call blocks until the broker
+    acknowledges with PUBACK; the message is retried transparently on
+    reconnect. At [QoS2] the call blocks through the full
+    PUBREC/PUBREL/PUBCOMP handshake; QoS 2 messages in flight at the moment
+    of disconnect are not retried.
 
     When [retain] is [true] (default [false]) the broker stores the message as
     the last known value for [topic] and delivers it to future subscribers
@@ -66,9 +70,7 @@ val next_message : t -> message
     Non-PUBLISH packets are handled by the background reader fiber and do not
     appear here.
 
-    If the connection drops the background reader fiber raises [Failure], which
-    cancels the enclosing switch and propagates to all callers blocked on this
-    client. *)
+    Blocks during reconnection and resumes once the connection is restored. *)
 
 val disconnect : t -> unit
 (** [disconnect t] sends a DISCONNECT packet, signalling a clean shutdown to
