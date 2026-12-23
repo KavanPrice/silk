@@ -57,8 +57,9 @@ val subscribe :
     [options] overrides [qos] when provided, allowing per-subscription control
     of [no_local], [retain_as_published], and [retain_handling]. *)
 
-val unsubscribe : t -> string list -> unit
-(** [unsubscribe t topics] unsubscribes from [topics] and blocks until UNSUBACK. *)
+val unsubscribe : t -> string list -> Payload.unsuback_reason_code list
+(** [unsubscribe t topics] unsubscribes from [topics] and blocks until UNSUBACK.
+    Returns the per-topic reason codes in the same order as [topics]. *)
 
 val next_message : t -> message
 (** [next_message t] blocks until a PUBLISH arrives and returns it.

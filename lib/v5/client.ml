@@ -18,7 +18,7 @@ type t = {
   mutable keepalive : float;
   publish_queue : message Eio.Stream.t;
   suback_queue : Payload.suback_reason_code list Eio.Stream.t;
-  unsuback_queue : unit Eio.Stream.t;
+  unsuback_queue : Payload.unsuback_reason_code list Eio.Stream.t;
   pong : unit Eio.Stream.t;
   mutex : Eio.Mutex.t;
   mutable ready : unit Eio.Promise.t;
@@ -101,8 +101,9 @@ let reader_loop t =
     | Ok { Packet.fixed_header = { packet_type = Packet_type.SUBACK; _ };
            payload = Payload.Suback_payload codes; _ } ->
       Eio.Stream.add t.suback_queue codes; loop ()
-    | Ok { Packet.fixed_header = { packet_type = Packet_type.UNSUBACK; _ }; _ } ->
-      Eio.Stream.add t.unsuback_queue (); loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.UNSUBACK; _ };
+           payload = Payload.Unsuback_payload codes; _ } ->
+      Eio.Stream.add t.unsuback_queue codes; loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PINGRESP; _ }; _ } ->
       Eio.Stream.add t.pong (); loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.DISCONNECT; _ };
