@@ -29,6 +29,8 @@ type t = {
   pubcomp_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
   pubrel_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
   inflight_qos1 : (int, inflight) Hashtbl.t;
+  inflight_qos2 : (int, [ `Publish of inflight | `Pubrel ]) Hashtbl.t;
+  inbound_qos2 : (int, unit) Hashtbl.t;
   subscriptions : (string * Flags.subscribe_options) list ref;
 }
 
@@ -67,17 +69,25 @@ let reader_loop t =
                                     flags = Flags.Publish { qos = Flags.QoS2; retain; _ }; _ };
            variable_header = Packet.Publish_header { topic; packet_id = Some id; properties };
            payload = Payload.Publish_payload payload } ->
-      let promise, resolve = Eio.Promise.create () in
-      Hashtbl.add t.pubrel_waiters id resolve;
-      write t (make_pkt Packet_type.PUBREC Flags.Reserved
-        (Packet.Ack_header { packet_id = id; reason_code = 0; properties = Properties.empty })
-        Payload.No_payload);
-      Eio.Fiber.fork ~sw:t.sw (fun () ->
-        Eio.Promise.await promise;
-        write t (make_pkt Packet_type.PUBCOMP Flags.Reserved
+      (if Hashtbl.mem t.inbound_qos2 id then
+        write t (make_pkt Packet_type.PUBREC Flags.Reserved
+          (Packet.Ack_header { packet_id = id; reason_code = 0; properties = Properties.empty })
+          Payload.No_payload)
+      else begin
+        Hashtbl.add t.inbound_qos2 id ();
+        let promise, resolve = Eio.Promise.create () in
+        Hashtbl.add t.pubrel_waiters id resolve;
+        write t (make_pkt Packet_type.PUBREC Flags.Reserved
           (Packet.Ack_header { packet_id = id; reason_code = 0; properties = Properties.empty })
           Payload.No_payload);
-        Eio.Stream.add t.publish_queue { topic; payload; qos = Flags.QoS2; retain; properties });
+        Eio.Fiber.fork ~sw:t.sw (fun () ->
+          Eio.Promise.await promise;
+          Hashtbl.remove t.inbound_qos2 id;
+          write t (make_pkt Packet_type.PUBCOMP Flags.Reserved
+            (Packet.Ack_header { packet_id = id; reason_code = 0; properties = Properties.empty })
+            Payload.No_payload);
+          Eio.Stream.add t.publish_queue { topic; payload; qos = Flags.QoS2; retain; properties })
+      end);
       loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBLISH;
                                     flags = Flags.Publish { retain; _ }; _ };
@@ -91,6 +101,7 @@ let reader_loop t =
       resolve_waiter t.puback_waiters id; loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBREC; _ };
            variable_header = Packet.Ack_header { packet_id = id; _ }; _ } ->
+      Hashtbl.replace t.inflight_qos2 id `Pubrel;
       resolve_waiter t.pubrec_waiters id; loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBCOMP; _ };
            variable_header = Packet.Ack_header { packet_id = id; _ }; _ } ->
@@ -186,6 +197,20 @@ let reconnect_loop t =
               (Packet.Publish_header { topic; packet_id = Some id; properties = Properties.empty })
               (Payload.Publish_payload (Some payload)))
        ) t.inflight_qos1;
+       Hashtbl.iter (fun id state ->
+         match state with
+         | `Publish { topic; payload; retain } ->
+           Connection.write_packet conn
+             (make_pkt Packet_type.PUBLISH
+                (Flags.Publish { dup = true; qos = Flags.QoS2; retain })
+                (Packet.Publish_header { topic; packet_id = Some id; properties = Properties.empty })
+                (Payload.Publish_payload (Some payload)))
+         | `Pubrel ->
+           Connection.write_packet conn
+             (make_pkt Packet_type.PUBREL Flags.Reserved
+                (Packet.Ack_header { packet_id = id; reason_code = 0; properties = Properties.empty })
+                Payload.No_payload)
+       ) t.inflight_qos2;
        Eio.Promise.resolve t.resolve_ready ()
      with Eio.Cancel.Cancelled _ as e -> raise e
         | _ -> attempt (min (delay *. 2.0) 60.0))
@@ -262,6 +287,8 @@ let connect ~sw ~clock ?(clean_start = true) ?will ?username ?password ?(tls = f
     pubcomp_waiters = Hashtbl.create 16;
     pubrel_waiters = Hashtbl.create 16;
     inflight_qos1 = Hashtbl.create 16;
+    inflight_qos2 = Hashtbl.create 16;
+    inbound_qos2 = Hashtbl.create 16;
     subscriptions = ref [];
   } in
   Eio.Fiber.fork ~sw (fun () -> connection_manager t);
@@ -290,7 +317,8 @@ let publish ?(qos = Flags.QoS0) ?(retain = false) ?(properties = Properties.empt
     let id = fresh_id t in
     let pubrec, res_pubrec = Eio.Promise.create () in
     Hashtbl.add t.pubrec_waiters id res_pubrec;
-    write t (pkt Flags.QoS2 false (Some id));
+    Hashtbl.add t.inflight_qos2 id (`Publish { topic; payload; retain });
+    (try write t (pkt Flags.QoS2 false (Some id)) with _ -> ());
     Eio.Promise.await pubrec;
     let pubcomp, res_pubcomp = Eio.Promise.create () in
     Hashtbl.add t.pubcomp_waiters id res_pubcomp;
@@ -298,6 +326,7 @@ let publish ?(qos = Flags.QoS0) ?(retain = false) ?(properties = Properties.empt
       (Packet.Ack_header { packet_id = id; reason_code = 0; properties = Properties.empty })
       Payload.No_payload);
     Eio.Promise.await pubcomp;
+    Hashtbl.remove t.inflight_qos2 id;
     Eio.Semaphore.release t.inflight_sem
 
 let default_subscribe_options qos =
