@@ -120,8 +120,8 @@ let make_connect_flags ~clean_session ~will ~username ~password =
   lor (match password with Some _ -> 0x40 | None -> 0)
   lor (match username with Some _ -> 0x80 | None -> 0)
 
-let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password net host port client_id =
-  let conn = Connection.connect ~sw net host port in
+let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls = false) net host port client_id =
+  let conn = Connection.connect ~sw ~tls net host port in
   Connection.write_packet conn
     (make_pkt Packet_type.CONNECT Flags.Reserved
        (Packet.Connect_header {

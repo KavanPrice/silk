@@ -18,6 +18,7 @@ val connect :
   ?will:Payload.connect_will ->
   ?username:string ->
   ?password:string ->
+  ?tls:bool ->
   _ Eio.Net.t ->
   string -> int -> string -> t
 (** [connect ~sw ~clock net host port client_id] opens a TCP connection to the
@@ -28,6 +29,8 @@ val connect :
     - [will] — a Last Will message the broker publishes if the client
       disconnects ungracefully.
     - [username] and [password] — broker authentication credentials.
+    - [tls] (default [false]) — when [true] the connection is wrapped with TLS
+      using the system root CAs for certificate verification.
 
     Two background fibers are started under [sw]: one that owns the read side
     of the connection and routes packets to their respective queues, and one

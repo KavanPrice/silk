@@ -1,4 +1,4 @@
 (library
  (name silk)
  (public_name silk)
- (libraries angstrom eio))
+ (libraries angstrom eio tls-eio ca-certs mirage-crypto-rng.unix domain-name))

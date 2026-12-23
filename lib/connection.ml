@@ -37,12 +37,35 @@ let read_packet conn =
 let write_packet conn pkt =
   conn.write (Encoder.packet pkt)
 
-let connect ~sw net host port =
+let connect ~sw ?tls net host port =
   let addrs = Eio.Net.getaddrinfo_stream net host in
   match addrs with
   | [] -> failwith ("cannot resolve " ^ host)
   | addr :: _ ->
     let socket = Eio.Net.connect ~sw net addr in
-    let reader = Eio.Buf_read.of_flow ~max_size:max_int socket in
-    let write s = Eio.Flow.write socket [ Cstruct.of_string s ] in
-    { reader; write }
+    match tls with
+    | Some true ->
+      Mirage_crypto_rng_unix.use_default ();
+      let authenticator =
+        match Ca_certs.authenticator () with
+        | Ok a -> a
+        | Error (`Msg m) -> failwith ("TLS CA certs: " ^ m)
+      in
+      let host_sni =
+        match Domain_name.of_string host with
+        | Ok n -> (match Domain_name.host n with Ok h -> Some h | Error _ -> None)
+        | Error _ -> None
+      in
+      let tls_config =
+        match Tls.Config.client ~authenticator ?peer_name:host_sni () with
+        | Ok c -> c
+        | Error (`Msg m) -> failwith ("TLS config: " ^ m)
+      in
+      let flow = Tls_eio.client_of_flow tls_config ?host:host_sni socket in
+      let reader = Eio.Buf_read.of_flow ~max_size:max_int flow in
+      let write s = Eio.Flow.write flow [ Cstruct.of_string s ] in
+      { reader; write }
+    | _ ->
+      let reader = Eio.Buf_read.of_flow ~max_size:max_int socket in
+      let write s = Eio.Flow.write socket [ Cstruct.of_string s ] in
+      { reader; write }

@@ -15,6 +15,10 @@ depends: [
   "angstrom"
   "eio"
   "eio_main"
+  "tls-eio"
+  "ca-certs"
+  "mirage-crypto-rng"
+  "domain-name"
   "odoc" {with-doc}
 ]
 build: [

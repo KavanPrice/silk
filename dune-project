@@ -19,7 +19,7 @@
  (name silk)
  (synopsis "A short synopsis")
  (description "A longer description")
- (depends ocaml angstrom eio eio_main)
+ (depends ocaml angstrom eio eio_main tls-eio ca-certs mirage-crypto-rng domain-name)
  (tags
   ("add topics" "to describe" your project)))
 
