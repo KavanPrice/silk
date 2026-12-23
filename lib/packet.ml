@@ -6,6 +6,7 @@ type fixed_header = {
 
 type variable_header =
   | Connect_header of { keepalive : int; connect_flags : int }
+  | Connack_header of { return_code : int }
   | Publish_header of { topic : string; packet_id : int option }
   | Packet_id of int
   | No_variable_header

@@ -120,16 +120,28 @@ let keepalive_loop t =
   in
   loop ()
 
+let connack_error = function
+  | 1 -> "unacceptable protocol version"
+  | 2 -> "identifier rejected"
+  | 3 -> "server unavailable"
+  | 4 -> "bad username or password"
+  | 5 -> "not authorized"
+  | n -> Printf.sprintf "connection refused (code %d)" n
+
+let check_connack = function
+  | Ok { Packet.variable_header = Packet.Connack_header { return_code = 0 }; _ } -> ()
+  | Ok { Packet.variable_header = Packet.Connack_header { return_code }; _ } ->
+    failwith ("CONNACK: " ^ connack_error return_code)
+  | Ok _ -> failwith "expected CONNACK"
+  | Error e -> failwith e
+
 let reconnect_loop t =
   let rec attempt delay =
     t.sleep delay;
     (try
        let conn = t.conn_fn ~sw:t.sw in
        Connection.write_packet conn (t.connect_pkt ());
-       (match Connection.read_packet conn with
-        | Ok { Packet.fixed_header = { packet_type = Packet_type.CONNACK; _ }; _ } -> ()
-        | Ok _ -> failwith "expected CONNACK"
-        | Error e -> failwith e);
+       check_connack (Connection.read_packet conn);
        t.conn <- conn;
        (match !(t.subscriptions) with
         | [] -> ()
@@ -190,10 +202,7 @@ let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls =
   in
   let conn = conn_fn ~sw in
   Connection.write_packet conn (connect_pkt ());
-  (match Connection.read_packet conn with
-   | Ok { Packet.fixed_header = { packet_type = Packet_type.CONNACK; _ }; _ } -> ()
-   | Ok _ -> failwith "expected CONNACK"
-   | Error e -> failwith e);
+  check_connack (Connection.read_packet conn);
   let ready, resolve_ready = Eio.Promise.create () in
   Eio.Promise.resolve resolve_ready ();
   let t = {

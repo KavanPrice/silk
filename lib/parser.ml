@@ -46,7 +46,9 @@ let variable_header (fh : Packet.fixed_header) =
   | Packet_type.PUBACK | Packet_type.PUBREC | Packet_type.PUBREL | Packet_type.PUBCOMP
   | Packet_type.SUBSCRIBE | Packet_type.SUBACK | Packet_type.UNSUBSCRIBE | Packet_type.UNSUBACK ->
     uint16_be >>| fun id -> Packet.Packet_id id
-  | Packet_type.CONNACK -> take 2 >>| fun _ -> Packet.No_variable_header
+  | Packet_type.CONNACK ->
+    any_uint8 >>= fun _ack_flags ->
+    any_uint8 >>| fun return_code -> Packet.Connack_header { return_code }
   | Packet_type.PINGREQ | Packet_type.PINGRESP | Packet_type.DISCONNECT | Packet_type.RESERVED ->
     return Packet.No_variable_header
 

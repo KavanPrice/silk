@@ -18,6 +18,7 @@ let remaining_length buf n =
   loop n
 
 let variable_header buf = function
+  | Packet.Connack_header _ -> ()
   | Packet.Connect_header { keepalive; connect_flags } ->
     mqtt_string buf "MQTT";
     uint8 buf 4;
