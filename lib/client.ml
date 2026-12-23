@@ -1,6 +1,10 @@
 type t = {
   conn : Connection.t;
   mutable next_id : int;
+  publish_queue : (string * string option) Eio.Stream.t;
+  suback_queue : Payload.suback_return_code list Eio.Stream.t;
+  pong : unit Eio.Stream.t;
+  mutex : Eio.Mutex.t;
 }
 
 let fresh_id t =
@@ -13,60 +17,83 @@ let make_pkt packet_type flags variable_header payload =
     variable_header;
     payload }
 
-let connect ~sw net host port client_id =
-  let conn = Connection.connect ~sw net host port in
-  let pkt =
-    make_pkt Packet_type.CONNECT Flags.Reserved
-      (Packet.Connect_header { keepalive = 60; connect_flags = 0x02 })
-      (Payload.Connect_payload
-         { Payload.client_id; will = None; username = None; password = None })
-  in
-  Connection.write_packet conn pkt;
-  match Connection.read_packet conn with
-  | Ok { Packet.fixed_header = { packet_type = Packet_type.CONNACK; _ }; _ } ->
-    { conn; next_id = 1 }
-  | Ok _ -> failwith "expected CONNACK"
-  | Error e -> failwith e
+let write t pkt =
+  Eio.Mutex.use_rw t.mutex (fun () -> Connection.write_packet t.conn pkt) ~protect:false
 
-let publish t ~topic payload =
-  let pkt =
-    make_pkt Packet_type.PUBLISH
-      (Flags.Publish { dup = false; qos = Flags.QoS0; retain = false })
-      (Packet.Publish_header { topic; packet_id = None })
-      (Payload.Publish_payload (Some payload))
-  in
-  Connection.write_packet t.conn pkt
-
-let subscribe t topics =
-  let id = fresh_id t in
-  let pkt =
-    make_pkt Packet_type.SUBSCRIBE Flags.Reserved
-      (Packet.Packet_id id)
-      (Payload.Subscribe_payload (List.map (fun topic -> (topic, Flags.QoS0)) topics))
-  in
-  Connection.write_packet t.conn pkt;
-  match Connection.read_packet t.conn with
-  | Ok { Packet.fixed_header = { packet_type = Packet_type.SUBACK; _ };
-         payload = Payload.Suback_payload codes; _ } ->
-    codes
-  | Ok _ -> failwith "expected SUBACK"
-  | Error e -> failwith e
-
-let next_message t =
+let reader_loop t =
   let rec loop () =
     match Connection.read_packet t.conn with
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PUBLISH; _ };
            variable_header = Packet.Publish_header { topic; _ };
            payload = Payload.Publish_payload msg } ->
-      (topic, msg)
+      Eio.Stream.add t.publish_queue (topic, msg); loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.SUBACK; _ };
+           payload = Payload.Suback_payload codes; _ } ->
+      Eio.Stream.add t.suback_queue codes; loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.PINGRESP; _ }; _ } ->
+      Eio.Stream.add t.pong (); loop ()
     | Ok _ -> loop ()
-    | Error e -> failwith e
+    | Error _ -> ()
   in
   loop ()
 
-let disconnect t =
-  let pkt =
-    make_pkt Packet_type.DISCONNECT Flags.Reserved
-      Packet.No_variable_header Payload.No_payload
+let keepalive_loop t clock =
+  let interval = 60.0 in
+  let rec loop () =
+    Eio.Time.sleep clock interval;
+    write t (make_pkt Packet_type.PINGREQ Flags.Reserved
+      Packet.No_variable_header Payload.No_payload);
+    (match Eio.Fiber.first
+       (fun () -> `Pong (Eio.Stream.take t.pong))
+       (fun () -> Eio.Time.sleep clock (interval /. 2.0); `Timeout)
+     with
+     | `Pong () -> ()
+     | `Timeout -> failwith "keepalive timeout");
+    loop ()
   in
-  Connection.write_packet t.conn pkt
+  loop ()
+
+let connect ~sw ~clock net host port client_id =
+  let conn = Connection.connect ~sw net host port in
+  Connection.write_packet conn
+    (make_pkt Packet_type.CONNECT Flags.Reserved
+       (Packet.Connect_header { keepalive = 60; connect_flags = 0x02 })
+       (Payload.Connect_payload
+          { Payload.client_id; will = None; username = None; password = None }));
+  (match Connection.read_packet conn with
+   | Ok { Packet.fixed_header = { packet_type = Packet_type.CONNACK; _ }; _ } -> ()
+   | Ok _ -> failwith "expected CONNACK"
+   | Error e -> failwith e);
+  let t = {
+    conn;
+    next_id = 1;
+    publish_queue = Eio.Stream.create 128;
+    suback_queue = Eio.Stream.create 4;
+    pong = Eio.Stream.create 1;
+    mutex = Eio.Mutex.create ();
+  } in
+  Eio.Fiber.fork ~sw (fun () -> reader_loop t);
+  Eio.Fiber.fork ~sw (fun () -> keepalive_loop t clock);
+  t
+
+let publish t ~topic payload =
+  write t
+    (make_pkt Packet_type.PUBLISH
+       (Flags.Publish { dup = false; qos = Flags.QoS0; retain = false })
+       (Packet.Publish_header { topic; packet_id = None })
+       (Payload.Publish_payload (Some payload)))
+
+let subscribe t topics =
+  let id = fresh_id t in
+  write t
+    (make_pkt Packet_type.SUBSCRIBE Flags.Reserved
+       (Packet.Packet_id id)
+       (Payload.Subscribe_payload (List.map (fun t -> (t, Flags.QoS0)) topics)));
+  Eio.Stream.take t.suback_queue
+
+let next_message t = Eio.Stream.take t.publish_queue
+
+let disconnect t =
+  write t
+    (make_pkt Packet_type.DISCONNECT Flags.Reserved
+       Packet.No_variable_header Payload.No_payload)
