@@ -15,7 +15,9 @@ type t = {
   connect_pkt : unit -> Packet.packet;
   mutable conn : Transport.t;
   mutable next_id : int;
+  timeout_s : float;
   mutable keepalive : float;
+  max_packet_size : int32 option;
   publish_queue : message Eio.Stream.t;
   suback_queue : Payload.suback_reason_code list Eio.Stream.t;
   unsuback_queue : Payload.unsuback_reason_code list Eio.Stream.t;
@@ -46,7 +48,14 @@ let make_pkt packet_type flags variable_header payload =
 
 let write t pkt =
   Eio.Promise.await t.ready;
-  Eio.Mutex.use_rw t.mutex (fun () -> Connection.write_packet t.conn pkt) ~protect:false
+  Eio.Mutex.use_rw t.mutex (fun () ->
+    let encoded = Encoder.packet pkt in
+    Option.iter (fun max ->
+      if Int32.compare (Int32.of_int (String.length encoded)) max > 0 then
+        failwith (Printf.sprintf "packet exceeds broker maximum packet size (%ld bytes)" max)
+    ) t.max_packet_size;
+    t.conn.Transport.write encoded
+  ) ~protect:false
 
 let resolve_waiter tbl id =
   match Hashtbl.find_opt tbl id with
@@ -164,6 +173,14 @@ let connack_error = function
   | 0x9F -> "connection rate exceeded"
   | n -> Printf.sprintf "connection refused (code 0x%02X)" n
 
+let read_connack_timeout sleep timeout_s conn =
+  match Eio.Fiber.first
+    (fun () -> `Ok (Connection.read_packet conn))
+    (fun () -> sleep timeout_s; `Timeout)
+  with
+  | `Ok v -> v
+  | `Timeout -> Error "CONNACK timeout"
+
 let check_connack = function
   | Ok { Packet.variable_header = Packet.Connack_header { reason_code = 0; properties; _ }; _ } ->
     properties
@@ -178,7 +195,7 @@ let reconnect_loop t =
     (try
        let conn = t.conn_fn ~sw:t.sw in
        Connection.write_packet conn (t.connect_pkt ());
-       let props = check_connack (Connection.read_packet conn) in
+       let props = check_connack (read_connack_timeout t.sleep t.timeout_s conn) in
        Option.iter (fun v -> t.keepalive <- float_of_int v) props.Properties.server_keep_alive;
        t.conn <- conn;
        (match !(t.subscriptions) with
@@ -244,7 +261,7 @@ let make_connect_flags ~clean_start ~will ~username ~password =
   lor (match username with Some _ -> 0x80 | None -> 0)
 
 let connect ~sw ~clock ?(clean_start = true) ?will ?username ?password ?(tls = false)
-    ?(max_inflight = 65535) ?session_expiry net host port client_id =
+    ?(max_inflight = 65535) ?session_expiry ?(timeout = 30.0) net host port client_id =
   let connect_properties =
     { Properties.empty with session_expiry_interval = session_expiry }
   in
@@ -259,7 +276,7 @@ let connect ~sw ~clock ?(clean_start = true) ?will ?username ?password ?(tls = f
   in
   let conn = conn_fn ~sw in
   Connection.write_packet conn (connect_pkt ());
-  let connack_props = check_connack (Connection.read_packet conn) in
+  let connack_props = check_connack (read_connack_timeout (Eio.Time.sleep clock) timeout conn) in
   let keepalive = match connack_props.Properties.server_keep_alive with
     | Some v -> float_of_int v
     | None -> 60.0
@@ -273,8 +290,9 @@ let connect ~sw ~clock ?(clean_start = true) ?will ?username ?password ?(tls = f
   let t = {
     sw; sleep = (fun s -> Eio.Time.sleep clock s);
     conn_fn; connect_pkt; conn;
-    next_id = 1;
+    next_id = 1; timeout_s = timeout;
     keepalive;
+    max_packet_size = connack_props.Properties.maximum_packet_size;
     publish_queue = Eio.Stream.create 128;
     suback_queue = Eio.Stream.create 4;
     unsuback_queue = Eio.Stream.create 4;

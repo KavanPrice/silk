@@ -23,6 +23,7 @@ val connect :
   ?tls:bool ->
   ?max_inflight:int ->
   ?session_expiry:int32 ->
+  ?timeout:float ->
   _ Eio.Net.t ->
   string -> int -> string -> t
 (** [connect ~sw ~clock net host port client_id] opens a TCP connection to the

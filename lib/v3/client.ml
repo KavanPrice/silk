@@ -14,6 +14,7 @@ type t = {
   connect_pkt : unit -> Packet.packet;
   mutable conn : Transport.t;
   mutable next_id : int;
+  timeout_s : float;
   publish_queue : message Eio.Stream.t;
   suback_queue : Payload.suback_return_code list Eio.Stream.t;
   unsuback_queue : unit Eio.Stream.t;
@@ -139,6 +140,14 @@ let connack_error = function
   | 5 -> "not authorized"
   | n -> Printf.sprintf "connection refused (code %d)" n
 
+let read_connack_timeout sleep timeout_s conn =
+  match Eio.Fiber.first
+    (fun () -> `Ok (Connection.read_packet conn))
+    (fun () -> sleep timeout_s; `Timeout)
+  with
+  | `Ok v -> v
+  | `Timeout -> Error "CONNACK timeout"
+
 let check_connack = function
   | Ok { Packet.variable_header = Packet.Connack_header { return_code = 0 }; _ } -> ()
   | Ok { Packet.variable_header = Packet.Connack_header { return_code }; _ } ->
@@ -152,7 +161,7 @@ let reconnect_loop t =
     (try
        let conn = t.conn_fn ~sw:t.sw in
        Connection.write_packet conn (t.connect_pkt ());
-       check_connack (Connection.read_packet conn);
+       check_connack (read_connack_timeout t.sleep t.timeout_s conn);
        t.conn <- conn;
        (match !(t.subscriptions) with
         | [] -> ()
@@ -215,7 +224,7 @@ let make_connect_flags ~clean_session ~will ~username ~password =
   lor (match password with Some _ -> 0x40 | None -> 0)
   lor (match username with Some _ -> 0x80 | None -> 0)
 
-let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls = false) ?(max_inflight = 10) net host port client_id =
+let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls = false) ?(max_inflight = 10) ?(timeout = 30.0) net host port client_id =
   let conn_fn ~sw = Transport.connect ~sw ~tls net host port in
   let connect_pkt () =
     make_pkt Packet_type.CONNECT Flags.Reserved
@@ -226,13 +235,13 @@ let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls =
   in
   let conn = conn_fn ~sw in
   Connection.write_packet conn (connect_pkt ());
-  check_connack (Connection.read_packet conn);
+  check_connack (read_connack_timeout (Eio.Time.sleep clock) timeout conn);
   let ready, resolve_ready = Eio.Promise.create () in
   Eio.Promise.resolve resolve_ready ();
   let t = {
     sw; sleep = (fun s -> Eio.Time.sleep clock s);
     conn_fn; connect_pkt; conn;
-    next_id = 1;
+    next_id = 1; timeout_s = timeout;
     publish_queue = Eio.Stream.create 128;
     suback_queue = Eio.Stream.create 4;
     unsuback_queue = Eio.Stream.create 4;
