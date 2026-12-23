@@ -10,6 +10,7 @@ type t = {
   mutable next_id : int;
   publish_queue : message Eio.Stream.t;
   suback_queue : Payload.suback_return_code list Eio.Stream.t;
+  unsuback_queue : unit Eio.Stream.t;
   pong : unit Eio.Stream.t;
   mutex : Eio.Mutex.t;
   sw : Eio.Switch.t;
@@ -83,6 +84,8 @@ let reader_loop t =
     | Ok { Packet.fixed_header = { packet_type = Packet_type.SUBACK; _ };
            payload = Payload.Suback_payload codes; _ } ->
       Eio.Stream.add t.suback_queue codes; loop ()
+    | Ok { Packet.fixed_header = { packet_type = Packet_type.UNSUBACK; _ }; _ } ->
+      Eio.Stream.add t.unsuback_queue (); loop ()
     | Ok { Packet.fixed_header = { packet_type = Packet_type.PINGRESP; _ }; _ } ->
       Eio.Stream.add t.pong (); loop ()
     | Ok _ -> loop ()
@@ -121,6 +124,7 @@ let connect ~sw ~clock net host port client_id =
     conn; next_id = 1; sw;
     publish_queue = Eio.Stream.create 128;
     suback_queue = Eio.Stream.create 4;
+    unsuback_queue = Eio.Stream.create 4;
     pong = Eio.Stream.create 1;
     mutex = Eio.Mutex.create ();
     puback_waiters = Hashtbl.create 16;
@@ -166,6 +170,14 @@ let subscribe ?(qos = Flags.QoS0) t topics =
        (Packet.Packet_id id)
        (Payload.Subscribe_payload (List.map (fun topic -> (topic, qos)) topics)));
   Eio.Stream.take t.suback_queue
+
+let unsubscribe t topics =
+  let id = fresh_id t in
+  write t
+    (make_pkt Packet_type.UNSUBSCRIBE Flags.Reserved
+       (Packet.Packet_id id)
+       (Payload.Unsubscribe_payload topics));
+  Eio.Stream.take t.unsuback_queue
 
 let next_message t = Eio.Stream.take t.publish_queue
 

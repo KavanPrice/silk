@@ -36,6 +36,10 @@ val publish : ?qos:Flags.qos -> ?retain:bool -> t -> topic:string -> string -> u
     the last known value for [topic] and delivers it to future subscribers
     immediately on subscribe. *)
 
+val unsubscribe : t -> string list -> unit
+(** [unsubscribe t topics] sends an UNSUBSCRIBE for each topic in [topics] and
+    blocks until the broker confirms with UNSUBACK. *)
+
 val subscribe : ?qos:Flags.qos -> t -> string list -> Payload.suback_return_code list
 (** [subscribe ~qos t topics] sends a SUBSCRIBE for each topic in [topics] at
     [qos] (default [QoS0]) and blocks until the broker responds with SUBACK.
