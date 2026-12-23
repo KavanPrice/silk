@@ -14,14 +14,25 @@ type t
 val connect :
   sw:Eio.Switch.t ->
   clock:_ Eio.Time.clock ->
+  ?clean_session:bool ->
+  ?will:Payload.connect_will ->
+  ?username:string ->
+  ?password:string ->
   _ Eio.Net.t ->
   string -> int -> string -> t
 (** [connect ~sw ~clock net host port client_id] opens a TCP connection to the
-    broker at [host]:[port] and completes the CONNECT/CONNACK handshake with a
-    clean session. Two background fibers are started under [sw]: one that owns
-    the read side of the connection and routes packets to their respective
-    queues, and one that sends PINGREQ every 60 seconds and raises [Failure] if
-    no PINGRESP arrives within 30 seconds.
+    broker at [host]:[port] and completes the CONNECT/CONNACK handshake.
+
+    - [clean_session] (default [true]) — when [false] the broker persists
+      subscriptions and queued messages across reconnections.
+    - [will] — a Last Will message the broker publishes if the client
+      disconnects ungracefully.
+    - [username] and [password] — broker authentication credentials.
+
+    Two background fibers are started under [sw]: one that owns the read side
+    of the connection and routes packets to their respective queues, and one
+    that sends PINGREQ every 60 seconds and raises [Failure] if no PINGRESP
+    arrives within 30 seconds.
 
     Raises [Failure] if the broker does not respond with CONNACK. *)
 

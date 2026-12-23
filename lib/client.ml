@@ -109,13 +109,25 @@ let keepalive_loop t clock =
   in
   loop ()
 
-let connect ~sw ~clock net host port client_id =
+let make_connect_flags ~clean_session ~will ~username ~password =
+  (if clean_session then 0x02 else 0)
+  lor (match will with Some _ -> 0x04 | None -> 0)
+  lor (match will with
+       | Some w -> (match w.Payload.qos with
+           | Flags.QoS0 -> 0 | Flags.QoS1 -> 0x08 | Flags.QoS2 -> 0x10)
+       | None -> 0)
+  lor (match will with Some w when w.Payload.retain -> 0x20 | _ -> 0)
+  lor (match password with Some _ -> 0x40 | None -> 0)
+  lor (match username with Some _ -> 0x80 | None -> 0)
+
+let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password net host port client_id =
   let conn = Connection.connect ~sw net host port in
   Connection.write_packet conn
     (make_pkt Packet_type.CONNECT Flags.Reserved
-       (Packet.Connect_header { keepalive = 60; connect_flags = 0x02 })
-       (Payload.Connect_payload
-          { Payload.client_id; will = None; username = None; password = None }));
+       (Packet.Connect_header {
+         keepalive = 60;
+         connect_flags = make_connect_flags ~clean_session ~will ~username ~password })
+       (Payload.Connect_payload { Payload.client_id; will; username; password }));
   (match Connection.read_packet conn with
    | Ok { Packet.fixed_header = { packet_type = Packet_type.CONNACK; _ }; _ } -> ()
    | Ok _ -> failwith "expected CONNACK"
