@@ -21,6 +21,7 @@ type t = {
   mutex : Eio.Mutex.t;
   mutable ready : unit Eio.Promise.t;
   mutable resolve_ready : unit Eio.Promise.u;
+  inflight_sem : Eio.Semaphore.t;
   puback_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
   pubrec_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
   pubcomp_waiters : (int, unit Eio.Promise.u) Hashtbl.t;
@@ -191,7 +192,7 @@ let make_connect_flags ~clean_session ~will ~username ~password =
   lor (match password with Some _ -> 0x40 | None -> 0)
   lor (match username with Some _ -> 0x80 | None -> 0)
 
-let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls = false) net host port client_id =
+let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls = false) ?(max_inflight = 10) net host port client_id =
   let conn_fn ~sw = Connection.connect ~sw ~tls net host port in
   let connect_pkt () =
     make_pkt Packet_type.CONNECT Flags.Reserved
@@ -215,6 +216,7 @@ let connect ~sw ~clock ?(clean_session = true) ?will ?username ?password ?(tls =
     pong = Eio.Stream.create 1;
     mutex = Eio.Mutex.create ();
     ready; resolve_ready;
+    inflight_sem = Eio.Semaphore.make max_inflight;
     puback_waiters = Hashtbl.create 16;
     pubrec_waiters = Hashtbl.create 16;
     pubcomp_waiters = Hashtbl.create 16;
@@ -235,13 +237,16 @@ let publish ?(qos = Flags.QoS0) ?(retain = false) t ~topic payload =
   match qos with
   | Flags.QoS0 -> write t (pkt Flags.QoS0 false None)
   | Flags.QoS1 ->
+    Eio.Semaphore.acquire t.inflight_sem;
     let id = fresh_id t in
     let promise, resolve = Eio.Promise.create () in
     Hashtbl.add t.puback_waiters id resolve;
     Hashtbl.add t.inflight_qos1 id { topic; payload; retain };
     (try write t (pkt Flags.QoS1 false (Some id)) with _ -> ());
-    Eio.Promise.await promise
+    Eio.Promise.await promise;
+    Eio.Semaphore.release t.inflight_sem
   | Flags.QoS2 ->
+    Eio.Semaphore.acquire t.inflight_sem;
     let id = fresh_id t in
     let pubrec, res_pubrec = Eio.Promise.create () in
     Hashtbl.add t.pubrec_waiters id res_pubrec;
@@ -251,7 +256,8 @@ let publish ?(qos = Flags.QoS0) ?(retain = false) t ~topic payload =
     Hashtbl.add t.pubcomp_waiters id res_pubcomp;
     write t (make_pkt Packet_type.PUBREL Flags.Reserved
       (Packet.Packet_id id) Payload.No_payload);
-    Eio.Promise.await pubcomp
+    Eio.Promise.await pubcomp;
+    Eio.Semaphore.release t.inflight_sem
 
 let subscribe ?(qos = Flags.QoS0) t topics =
   let id = fresh_id t in

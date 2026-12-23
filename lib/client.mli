@@ -21,6 +21,7 @@ val connect :
   ?username:string ->
   ?password:string ->
   ?tls:bool ->
+  ?max_inflight:int ->
   _ Eio.Net.t ->
   string -> int -> string -> t
 (** [connect ~sw ~clock net host port client_id] opens a TCP connection to the
@@ -33,6 +34,9 @@ val connect :
     - [username] and [password] — broker authentication credentials.
     - [tls] (default [false]) — when [true] the connection is wrapped with TLS
       using the system root CAs for certificate verification.
+    - [max_inflight] (default [10]) — maximum number of QoS 1/2 messages that
+      may be unacknowledged at any one time across all fibers. Additional
+      callers block until a slot is free.
 
     A background fiber under [sw] manages the connection lifecycle: it runs the
     reader and keepalive loops, and on any disconnect it reconnects with
