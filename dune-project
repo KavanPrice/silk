@@ -17,7 +17,7 @@
 
 (package
  (name silk)
- (synopsis "An MQTT client for OCaml.")
+ (synopsis "An MQTT client for OCaml")
  (description "Silk is a feature-complete MQTT client library built on Eio, OCaml's structured concurrency library. It supports MQTT 3.1.1 and 5.0, QoS 0/1/2 with correct reconnect semantics, TLS, and MQTT 5.0 properties, and subscription options.")
  (depends
   (ocaml (>= 5.0.0))
